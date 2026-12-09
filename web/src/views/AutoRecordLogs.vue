@@ -18,7 +18,13 @@ let timer = null;
 
 const q = ref("");
 const device = ref("");
+const fromDate = ref("");
+const toDate = ref("");
 const scope = ref("current"); // current | all（all 仅管理员可见全部账本）
+const aliasDlg = ref(false); // 设备改名弹窗
+const aliasText = ref("");
+const aliasTarget = ref(""); // 原始设备名
+const aliasMap = ref({}); // device -> 自定义名
 const isAdmin = computed(() => {
   try {
     return JSON.parse(localStorage.getItem("userRole") || "null") === "admin";
@@ -41,6 +47,8 @@ async function load(append = false) {
         offset: append ? list.value.length : 0,
         q: q.value.trim(),
         device: device.value,
+        from: fromDate.value,
+        to: toDate.value,
         bookId: bookId.value,
       },
     });
@@ -60,8 +68,38 @@ async function loadDevices() {
       params: { bookId: bookId.value },
     });
     devices.value = data.list || [];
+    const m = {};
+    for (const d of devices.value) if (d.alias) m[d.device] = d.alias;
+    aliasMap.value = m;
   } catch {
     devices.value = [];
+    aliasMap.value = {};
+  }
+}
+
+/** 设备显示名：自定义名（原始名） */
+function deviceLabel(raw) {
+  return aliasMap.value[raw] ? `${aliasMap.value[raw]}（${raw}）` : raw;
+}
+
+function openAlias() {
+  if (!device.value) return toast("请先在下拉里选择一个设备");
+  aliasTarget.value = device.value;
+  aliasText.value = aliasMap.value[device.value] || "";
+  aliasDlg.value = true;
+}
+
+async function saveAlias() {
+  try {
+    await api.post("/logs/client/devices/alias", {
+      device: aliasTarget.value,
+      alias: aliasText.value.trim(),
+    });
+    aliasDlg.value = false;
+    toast(aliasText.value.trim() ? "已保存设备名" : "已清除自定义名");
+    loadDevices();
+  } catch (e) {
+    toast(e.message);
   }
 }
 
@@ -123,8 +161,8 @@ onUnmounted(() => {
     </div>
     <p class="muted" style="margin-top:2px;font-size:13px">
       安卓端自动记账的运行日志会自动同步到服务器（手机只留最近 300 条，这里不限条数、长期保留）。
-      「某笔为什么没记上」可在此按时间/设备/关键词回查：可搜
-      <code>跳过</code>、<code>未入账</code>、<code>去重跳过</code>、或商户名。
+      「某笔为什么没记上」可在此按时间/设备/关键词回查：关键词支持多个（空格分隔，命中任一即可），可搜
+      <code>跳过</code>、<code>未入账</code>、<code>去重跳过</code>、或商户名。日志按时间倒序排列。
     </p>
 
     <div class="card filter-bar">
@@ -135,14 +173,19 @@ onUnmounted(() => {
       <select v-model="device" class="select" style="width:auto;min-width:190px" @change="load(false)">
         <option value="">全部设备（{{ devices.length }}）</option>
         <option v-for="d in devices" :key="d.book_id + '-' + d.device" :value="d.device">
-          {{ d.device }} · {{ d.book_name || "—" }} · {{ d.count }} 条
+          {{ d.alias ? d.alias + "（" + d.device + "）" : d.device }} · {{ d.book_name || "—" }} · {{ d.count }} 条
         </option>
       </select>
+      <button class="btn btn-sm" title="给选中的设备起个好记的名字" @click="openAlias">✏️ 设备改名</button>
+      <input v-model="fromDate" type="date" class="input" style="width:auto" @change="load(false)" />
+      <span class="muted small">至</span>
+      <input v-model="toDate" type="date" class="input" style="width:auto" @change="load(false)" />
+      <button v-if="fromDate || toDate" class="btn btn-sm" title="清除日期筛选" @click="fromDate = toDate = ''; load(false)">×</button>
       <input
         v-model="q"
         class="input"
         style="flex:1;min-width:180px"
-        placeholder="关键词过滤（如 跳过 / 支付宝 / 某商户名）"
+        placeholder="关键词过滤（多个词空格分隔，命中任一即可）"
         @keyup.enter="load(false)"
       />
       <button class="btn btn-sm" @click="load(false)">查询</button>
@@ -158,7 +201,7 @@ onUnmounted(() => {
         <div v-for="it in list" :key="it.id" class="log-row">
           <div class="log-meta">
             <span class="log-ts">{{ splitLine(it.line).ts || it.created_at }}</span>
-            <span class="tag">{{ it.device }}</span>
+            <span class="tag">{{ deviceLabel(it.device) }}</span>
             <span class="muted small">{{ it.nickname || "—" }} · {{ it.book_name || "—" }}</span>
           </div>
           <div class="log-body" :class="lineClass(splitLine(it.line).body)">
@@ -170,6 +213,28 @@ onUnmounted(() => {
         <button class="btn btn-sm" :disabled="loading" @click="load(true)">
           {{ loading ? "加载中…" : "加载更多" }}
         </button>
+      </div>
+    </div>
+
+    <!-- 设备改名弹窗 -->
+    <div v-if="aliasDlg" class="modal-mask" @click.self="aliasDlg = false">
+      <div class="modal" style="max-width:420px">
+        <h3 class="modal-title">设备改名</h3>
+        <p class="muted small" style="margin:0 0 10px">
+          原始设备名：<code>{{ aliasTarget }}</code>
+        </p>
+        <input
+          v-model="aliasText"
+          class="input"
+          maxlength="32"
+          placeholder="输入好记的名字，如：LHJ 的手机 / 老婆的手机"
+          @keyup.enter="saveAlias"
+        />
+        <p class="muted small" style="margin:6px 0 0">留空保存 = 清除自定义名（不影响日志本身）。</p>
+        <div class="row" style="justify-content:flex-end;margin-top:12px">
+          <button class="btn" @click="aliasDlg = false">取消</button>
+          <button class="btn btn-primary" @click="saveAlias">保存</button>
+        </div>
       </div>
     </div>
   </div>

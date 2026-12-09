@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { db } from "../db.js";
+import { getSetting, setSetting } from "../db.js";
 import { auth, wrap } from "../mw.js";
 
 /**
@@ -41,6 +42,25 @@ function isMember(user, bookId) {
 }
 
 const clamp = (s, n) => String(s == null ? "" : s).replace(/[\r\n]+/g, " ").slice(0, n);
+
+// ---------------- 设备自定义名（别名映射，全局生效） ----------------
+// 原始 device（安卓上报的机型串）不变，仅在展示层映射为用户起的名字。
+const ALIAS_KEY = "client_log_device_aliases";
+
+function loadAliases() {
+  try {
+    const o = JSON.parse(getSetting(ALIAS_KEY, "{}") || "{}");
+    return o && typeof o === "object" ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAliases(map) {
+  setSetting(ALIAS_KEY, JSON.stringify(map));
+}
+
+const escLike = (s) => s.replace(/([%_\\])/g, "\\$1");
 
 // ---------------- 上传 ----------------
 r.post(
@@ -117,7 +137,25 @@ r.get(
           ORDER BY last_upload DESC`
       )
       .all(...ids);
+    const aliases = loadAliases();
+    for (const row of rows) row.alias = aliases[row.device] || "";
     res.json({ list: rows });
+  })
+);
+
+// 设置/清除设备自定义名（alias 传空串 = 清除）
+r.post(
+  "/client/devices/alias",
+  wrap((req, res) => {
+    const b = req.body || {};
+    const device = clamp(b.device, 64).trim();
+    if (!device) return res.status(400).json({ error: "缺少 device" });
+    const alias = clamp(b.alias, 32).trim();
+    const map = loadAliases();
+    if (alias) map[device] = alias;
+    else delete map[device];
+    saveAliases(map);
+    res.json({ ok: true, device, alias });
   })
 );
 
@@ -157,8 +195,13 @@ r.get(
       args.push(String(req.query.to) + " 23:59:59");
     }
     if (q) {
-      where.push("l.line LIKE ?");
-      args.push(`%${q}%`);
+      // 多关键字：空白分隔，命中任一即显示（OR）
+      const words = q.split(/\s+/).filter(Boolean).slice(0, 8);
+      if (words.length) {
+        const ors = words.map(() => "l.line LIKE ? ESCAPE '\\'");
+        where.push(`(${ors.join(" OR ")})`);
+        args.push(...words.map((w) => `%${escLike(w)}%`));
+      }
     }
     const wh = where.join(" AND ");
     const total = db
@@ -173,7 +216,8 @@ r.get(
            LEFT JOIN books b ON b.id = l.book_id
            LEFT JOIN users u ON u.id = l.user_id
           WHERE ${wh}
-          ORDER BY l.id ${order}
+          ORDER BY CASE WHEN l.ts = '' THEN 1 ELSE 0 END,
+                   l.ts ${order}, l.id ${order}
           LIMIT ? OFFSET ?`
       )
       .all(...args, limit, offset);
