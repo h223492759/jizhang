@@ -458,10 +458,13 @@ r.put(
 
     // 隐藏 AI 标签：b.source 传 "" 时清空（其他值原样写或保留）
     const newSource = b.source !== undefined ? (["ai", "auto", "manual"].includes(b.source) ? b.source : "") : cur.source;
+    // 请求体没带 type（安卓首页的局部更新：改名/改金额/换同类分类/改归属/隐藏 AI 标签）
+    // → 保留原收支类型。旧逻辑缺省按支出写入，收入流水只要做过一次快捷修改就被改成支出。
+    const nextType = b.type === undefined ? cur.type : b.type === "income" ? "income" : "expense";
     db.prepare(
       `UPDATE flows SET type=?, amount=?, category=?, payment_method=?, description=?, flow_time=?, attribution=?, attribution_uid=?, source=?, updated_at=datetime('now','localtime') WHERE id=?`
     ).run(
-      b.type === "income" ? "income" : "expense",
+      nextType,
       Number(b.amount) || cur.amount,
       effectiveCat,
       (b.payment_method ?? cur.payment_method).trim(),
